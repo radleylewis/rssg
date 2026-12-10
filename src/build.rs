@@ -234,6 +234,9 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
                 .or(config.og_image.as_deref())
                 .map(|p| if p.starts_with("http") { p.to_string() } else { format!("{base}{p}") })
                 .unwrap_or_default();
+            // Point at the converted .webp: the JSON-LD below is added after render()
+            // rewrites the HTML, and the original image isn't deployed.
+            let og_image = if converted_images.is_empty() { og_image } else { rewrite_image_refs(&og_image, &converted_images) };
 
             if pages[i].out_filename == "index.html" {
                 let siblings: Vec<&PageInfo> = dir_index
