@@ -23,6 +23,8 @@ pub struct SiteConfig {
     pub og_image: Option<String>,
     #[serde(default = "default_locale")]
     pub locale: String,
+    #[serde(default)]
+    pub author_url: Option<String>,
 }
 
 #[derive(Default, Clone)]

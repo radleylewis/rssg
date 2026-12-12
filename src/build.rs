@@ -1,21 +1,24 @@
 use crate::{
     frontmatter::{PageInfo, SiteConfig, parse_front_matter},
     highlight::{convert_callouts, highlight_code_blocks, syntax_highlight_css, CODE_COPY_SCRIPT},
-    images::{copy_static_optimized, rewrite_image_refs},
+    images::{add_image_attrs, copy_static_optimized, rewrite_image_refs},
     render::{
         apply_article_meta, generate_article_json_ld, generate_breadcrumb_json_ld,
         generate_pagination_nav, generate_post_list, generate_related_articles, generate_robots_txt,
-        generate_rss, generate_sitemap, generate_tag_nav, render_page, section_url_for_pages,
+        generate_rss, generate_sitemap, generate_tag_nav, person_json_ld, render_page, section_url_for_pages,
     },
     utils::{
         build_timestamp, copy_directory, current_year, estimate_read_time, extract_first_image_src,
-        format_date, html_escape, json_escape, path_to_url, read_all_files_recursive, slugify,
+        format_date, html_escape, html_lang, json_escape, path_to_url, read_all_files_recursive, slugify,
     },
 };
 use pulldown_cmark::{html, Options, Parser};
 use rayon::prelude::*;
 use std::{collections::HashMap, fs, io, path::{Path, PathBuf}};
 use syntect::highlighting::ThemeSet;
+
+/// Tag listing pages are thin duplicates of the section index: keep them out of search results.
+const NOINDEX: &str = "<meta name=\"robots\" content=\"noindex, follow\" />";
 
 fn section_lastmod(siblings: &[&PageInfo]) -> Option<String> {
     siblings.iter()
@@ -67,8 +70,9 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
     let website_json_ld = format!(
         "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\
         \"@type\":\"WebSite\",\"name\":\"{}\",\"url\":\"{}\",\
-        \"author\":{{\"@type\":\"Person\",\"name\":\"{}\"}}}}</script>",
-        json_escape(&config.title), json_escape(base), json_escape(&config.author)
+        \"author\":{}}}</script>",
+        json_escape(&config.title), json_escape(base),
+        person_json_ld(&config.author, config.author_url.as_deref())
     );
 
     let base_template = {
@@ -79,7 +83,7 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
             .replace("{{site_name}}", &html_escape(&config.title))
             .replace("{{locale}}", &config.locale)
             .replace("{{base_url}}", base)
-            .replace("</head>", &format!("{highlight_css}{website_json_ld}</head>"))
+            .replace("</head>", &format!("{website_json_ld}</head>"))
             .replace("</body>", &format!("{CODE_COPY_SCRIPT}</body>"));
         if converted_images.is_empty() { t } else { rewrite_image_refs(&t, &converted_images) }
     };
@@ -179,8 +183,16 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
     let mut urls: Vec<(String, Option<String>)> = Vec::new();
 
     let render = |tmpl: &str, title: &str, desc: &str, kw: &str, url: &str, og_img: &str, name: &str, content: &str, lang: &str| -> String {
-        let html = render_page(tmpl, title, desc, kw, url, og_img, name, content, lang);
-        if converted_images.is_empty() { html } else { rewrite_image_refs(&html, &converted_images) }
+        let lang = html_lang(lang, &config.locale);
+        let html = render_page(tmpl, title, desc, kw, url, og_img, name, content, &lang);
+        // Only pages with code blocks need the highlighting styles.
+        let html = if content.contains("class=\"code-block\"") {
+            html.replacen("</head>", &format!("{highlight_css}</head>"), 1)
+        } else {
+            html
+        };
+        let html = if converted_images.is_empty() { html } else { rewrite_image_refs(&html, &converted_images) };
+        add_image_attrs(&html, Path::new("dist"))
     };
 
     // --- Main pages (parallel) ---
@@ -349,6 +361,7 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
                         published,
                         pages[i].meta.last_edited.as_deref(),
                         &config.author,
+                        config.author_url.as_deref(),
                     );
                     rendered.replace("</head>", &format!("{article_json_ld}</head>"))
                 } else {
@@ -413,7 +426,7 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
             let rendered = render(&base_template, &page_title, &config.description, "", &page_full_url, "", section, &content, "en");
             fs::write(
                 format!("{out_dir}/index.html"),
-                rendered.replace("</head>", &format!("{breadcrumb}</head>")),
+                rendered.replace("</head>", &format!("{NOINDEX}{breadcrumb}</head>")),
             )?;
         }
         Ok(())
@@ -471,7 +484,7 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
                 let rendered = render(&base_template, &page_title, &config.description, "", &page_full_url, "", &section_key, &content, "en");
                 fs::write(
                     format!("{out_dir}/index.html"),
-                    rendered.replace("</head>", &format!("{breadcrumb}</head>")),
+                    rendered.replace("</head>", &format!("{NOINDEX}{breadcrumb}</head>")),
                 )?;
             }
             Ok(())
@@ -482,7 +495,9 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     fs::write("dist/sitemap.xml", generate_sitemap(&config.base_url, &urls))?;
-    fs::write("dist/feed.xml", generate_rss(&config, &pages))?;
+    let rss = generate_rss(&config, &pages);
+    let rss = if converted_images.is_empty() { rss } else { rewrite_image_refs(&rss, &converted_images) };
+    fs::write("dist/feed.xml", rss)?;
 
     let not_found_template = base_template.lines()
         .filter(|l| !l.contains("og:url") && !l.contains("canonical"))

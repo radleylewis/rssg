@@ -1,6 +1,6 @@
 use crate::frontmatter::{PageInfo, SiteConfig};
 use crate::highlight::convert_callouts;
-use crate::utils::{format_date, format_rfc822, html_escape, json_escape, slugify, xml_escape};
+use crate::utils::{absolutize_urls, format_date, format_rfc822, html_escape, json_escape, slugify, xml_escape};
 use pulldown_cmark::{html as cm_html, Options, Parser};
 
 pub fn generate_breadcrumb_json_ld(crumbs: &[(&str, &str)]) -> String {
@@ -27,6 +27,7 @@ pub fn generate_breadcrumb_json_ld(crumbs: &[(&str, &str)]) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_article_json_ld(
     title: &str,
     description: &str,
@@ -35,6 +36,7 @@ pub fn generate_article_json_ld(
     published: &str,
     modified: Option<&str>,
     author: &str,
+    author_url: Option<&str>,
 ) -> String {
     let modified_field = modified
         .filter(|&m| m != published)
@@ -49,10 +51,18 @@ pub fn generate_article_json_ld(
         "<script type=\"application/ld+json\">{{\"@context\":\"https://schema.org\",\
         \"@type\":\"BlogPosting\",\"headline\":\"{}\",\"description\":\"{}\",\
         \"url\":\"{}\",\"datePublished\":\"{}\"{}{},\
-        \"author\":{{\"@type\":\"Person\",\"name\":\"{}\"}}}}</script>",
+        \"author\":{person},\"publisher\":{person}}}</script>",
         json_escape(title), json_escape(description), json_escape(url),
-        json_escape(published), modified_field, image_field, json_escape(author)
+        json_escape(published), modified_field, image_field,
+        person = person_json_ld(author, author_url)
     )
+}
+
+pub fn person_json_ld(name: &str, url: Option<&str>) -> String {
+    let url_field = url
+        .map(|u| format!(",\"url\":\"{}\"", json_escape(u)))
+        .unwrap_or_default();
+    format!("{{\"@type\":\"Person\",\"name\":\"{}\"{url_field}}}", json_escape(name))
 }
 
 pub fn apply_article_meta(html: &str, published: &str, modified: Option<&str>, author: &str) -> String {
@@ -274,6 +284,7 @@ mod tests {
             max_image_width: None,
             og_image: None,
             locale: "en_US".to_string(),
+            author_url: None,
         }
     }
 
@@ -345,7 +356,7 @@ mod tests {
             "My Article", "A description",
             "https://example.com/article/",
             "https://example.com/image.webp",
-            "2024-01-15", None, "Author Name",
+            "2024-01-15", None, "Author Name", None,
         );
         assert!(result.contains("BlogPosting"));
         assert!(result.contains("My Article"));
@@ -358,7 +369,7 @@ mod tests {
     fn test_article_json_ld_omits_modified_when_same_as_published() {
         let result = generate_article_json_ld(
             "Title", "Desc", "https://example.com/", "",
-            "2024-01-15", Some("2024-01-15"), "Author",
+            "2024-01-15", Some("2024-01-15"), "Author", None,
         );
         assert!(!result.contains("dateModified"));
     }
@@ -367,7 +378,7 @@ mod tests {
     fn test_article_json_ld_includes_modified_when_different() {
         let result = generate_article_json_ld(
             "Title", "Desc", "https://example.com/", "",
-            "2024-01-15", Some("2024-06-01"), "Author",
+            "2024-01-15", Some("2024-06-01"), "Author", None,
         );
         assert!(result.contains("dateModified"));
         assert!(result.contains("2024-06-01"));
@@ -377,7 +388,7 @@ mod tests {
     fn test_article_json_ld_omits_image_when_empty() {
         let result = generate_article_json_ld(
             "Title", "Desc", "https://example.com/", "",
-            "2024-01-15", None, "Author",
+            "2024-01-15", None, "Author", None,
         );
         assert!(!result.contains("image"));
     }
@@ -386,7 +397,7 @@ mod tests {
     fn test_article_json_ld_escapes_special_chars() {
         let result = generate_article_json_ld(
             "Title with \"quotes\"", "Desc & more",
-            "https://example.com/", "", "2024-01-15", None, "Author",
+            "https://example.com/", "", "2024-01-15", None, "Author", None,
         );
         assert!(result.contains("Title with \\\"quotes\\\""));
         assert!(result.contains("Desc & more")); // & is valid in JSON, not escaped
@@ -397,12 +408,26 @@ mod tests {
         let result = generate_article_json_ld(
             "Title", "Desc", "https://example.com/article/",
             "https://example.com/img.webp",
-            "2024-01-15", Some("2024-06-01"), "Author Name",
+            "2024-01-15", Some("2024-06-01"), "Author Name", None,
         );
         let inner = result
             .trim_start_matches("<script type=\"application/ld+json\">")
             .trim_end_matches("</script>");
         assert!(serde_json::from_str::<serde_json::Value>(inner).is_ok(), "invalid JSON: {inner}");
+    }
+
+    #[test]
+    fn test_article_json_ld_author_url_and_publisher() {
+        let result = generate_article_json_ld(
+            "Title", "Desc", "https://example.com/a/", "",
+            "2024-01-15", None, "Author", Some("https://example.com/about/"),
+        );
+        let inner = result
+            .trim_start_matches("<script type=\"application/ld+json\">")
+            .trim_end_matches("</script>");
+        let v: serde_json::Value = serde_json::from_str(inner).unwrap();
+        assert_eq!(v["author"]["url"], "https://example.com/about/");
+        assert_eq!(v["publisher"]["name"], "Author");
     }
 
     // --- apply_article_meta ---
@@ -605,6 +630,26 @@ mod tests {
         assert!(rss.contains("Post &amp; Article"));
         assert!(rss.contains("A &amp; B &lt; C"));
     }
+
+    #[test]
+    fn test_rss_absolute_urls_in_content() {
+        let config = make_config();
+        let mut page = make_page("Post", "/post/", Some("2024-01-15"), &[]);
+        page.body = r#"<img src="/static/a.webp" /><a href="/writing/">w</a>"#.to_string();
+        let rss = generate_rss(&config, &vec![page]);
+        assert!(rss.contains(r#"src="https://example.com/static/a.webp""#));
+        assert!(rss.contains(r#"href="https://example.com/writing/""#));
+    }
+
+    #[test]
+    fn test_rss_last_build_date_is_latest_date_or_edit() {
+        let config = make_config();
+        let newer = make_page("New", "/new/", Some("2024-03-01"), &[]);
+        let mut edited = make_page("Old", "/old/", Some("2023-01-01"), &[]);
+        edited.meta.last_edited = Some("2024-06-01".to_string());
+        let rss = generate_rss(&config, &vec![newer, edited]);
+        assert!(rss.contains("<lastBuildDate>Sat, 01 Jun 2024"));
+    }
 }
 
 pub fn generate_rss(config: &SiteConfig, pages: &[PageInfo]) -> String {
@@ -628,6 +673,7 @@ pub fn generate_rss(config: &SiteConfig, pages: &[PageInfo]) -> String {
             } else {
                 p.body.clone()
             };
+            let body_html = absolutize_urls(&body_html, config.base_url.trim().trim_end_matches('/'));
             let cdata = body_html.replace("]]>", "]]>]]><![CDATA[");
             format!(
                 "<item>\
@@ -645,7 +691,9 @@ pub fn generate_rss(config: &SiteConfig, pages: &[PageInfo]) -> String {
 
     let last_build = pages
         .iter()
-        .find_map(|p| p.meta.date.as_deref())
+        .flat_map(|p| [p.meta.date.as_deref(), p.meta.last_edited.as_deref()])
+        .flatten()
+        .max()
         .map(format_rfc822)
         .unwrap_or_default();
     format!(

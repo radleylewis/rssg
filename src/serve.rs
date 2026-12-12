@@ -1,5 +1,5 @@
 use crate::build;
-use notify::{recommended_watcher, RecursiveMode, Watcher};
+use notify::{event::ModifyKind, recommended_watcher, Event, EventKind, RecursiveMode, Watcher};
 use std::fs;
 use std::path::Path;
 use std::sync::{
@@ -70,7 +70,16 @@ pub fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        while rx.recv().is_ok() {
+        // Building reads every source file, and notify reports reads (and atime
+        // updates) too: rebuilding on those would loop forever.
+        let is_change = |res: notify::Result<Event>| matches!(res, Ok(e) if !matches!(
+            e.kind,
+            EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
+        ));
+        while let Ok(res) = rx.recv() {
+            if !is_change(res) {
+                continue;
+            }
             std::thread::sleep(Duration::from_millis(100));
             while rx.try_recv().is_ok() {}
 

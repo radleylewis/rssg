@@ -120,10 +120,56 @@ pub fn copy_directory(src: &Path, dest: &Path) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+/// The page language as a BCP 47 tag, using the site locale's region when it
+/// matches (e.g. "en" with locale "en_GB" gives "en-GB").
+pub fn html_lang(lang: &str, locale: &str) -> String {
+    match locale.split_once('_') {
+        Some((l, region)) if l.eq_ignore_ascii_case(lang) => format!("{lang}-{region}"),
+        _ => lang.to_string(),
+    }
+}
+
+/// Turns root-relative href/src values into absolute URLs, for feed readers.
+pub fn absolutize_urls(html: &str, base: &str) -> String {
+    let mut out = html.to_string();
+    for attr in ["href=\"", "src=\""] {
+        let mut result = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(attr) {
+            let after = i + attr.len();
+            result.push_str(&rest[..after]);
+            let value = &rest[after..];
+            if value.starts_with('/') && !value.starts_with("//") {
+                result.push_str(base);
+            }
+            rest = value;
+        }
+        result.push_str(rest);
+        out = result;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn test_html_lang() {
+        assert_eq!(html_lang("en", "en_GB"), "en-GB");
+        assert_eq!(html_lang("de", "en_GB"), "de");
+        assert_eq!(html_lang("en", "en"), "en");
+    }
+
+    #[test]
+    fn test_absolutize_urls() {
+        let html = r##"<a href="/writing/x/">x</a><img src="/static/a.webp" /><a href="https://y.com/">y</a><img src="//cdn.com/b.png" /><a href="#r">r</a>"##;
+        assert_eq!(
+            absolutize_urls(html, "https://site.com"),
+            r##"<a href="https://site.com/writing/x/">x</a><img src="https://site.com/static/a.webp" /><a href="https://y.com/">y</a><img src="//cdn.com/b.png" /><a href="#r">r</a>"##
+        );
+    }
 
     #[test]
     fn test_html_escape() {
