@@ -189,6 +189,56 @@ pub fn generate_post_list(pages: &[&PageInfo]) -> String {
     format!("<ul class=\"post-list\">{items}</ul>")
 }
 
+/// Expands `{{latest_posts}}` and `{{featured_posts}}` placeholders in page content into post lists.
+/// Optional arguments, in any order: a section name and a count, e.g. `{{latest_posts:writing:5}}`.
+/// `latest_posts` defaults to 5 posts; `featured_posts` lists every page with `featured: true`.
+/// Only dated, non-index pages are listed, and never the page itself.
+pub fn expand_post_lists(content: &str, current_url: &str, pages: &[PageInfo]) -> String {
+    if !content.contains("{{latest_posts") && !content.contains("{{featured_posts") {
+        return content.to_string();
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else { break };
+        let mut args = after[..end].split(':').map(str::trim);
+        let kind = args.next().unwrap_or("");
+        if kind != "latest_posts" && kind != "featured_posts" {
+            out.push_str(&rest[..start + 2]);
+            rest = after;
+            continue;
+        }
+        let featured = kind == "featured_posts";
+        let (mut section, mut limit) = (None, None);
+        for arg in args.filter(|a| !a.is_empty()) {
+            match arg.parse::<usize>() {
+                Ok(n) => limit = Some(n),
+                Err(_) => section = Some(arg),
+            }
+        }
+        let list: Vec<&PageInfo> = pages
+            .iter()
+            .filter(|p| p.out_filename != "index.html" && p.meta.date.is_some() && p.page_url != current_url)
+            .filter(|p| !featured || p.meta.featured)
+            .filter(|p| section.is_none_or(|s| p.relative_dir.components().next().is_some_and(|c| c.as_os_str() == s)))
+            .take(limit.unwrap_or(if featured { usize::MAX } else { 5 }))
+            .collect();
+
+        // Markdown wraps a placeholder on its own line in a paragraph: drop it along with the placeholder.
+        let (mut before, mut tail) = (&rest[..start], &after[end + 2..]);
+        if before.ends_with("<p>") && tail.starts_with("</p>") {
+            before = &before[..before.len() - 3];
+            tail = &tail[4..];
+        }
+        out.push_str(before);
+        out.push_str(&generate_post_list(&list));
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn generate_pagination_nav(current: usize, total: usize, section_url: &str) -> String {
     if total <= 1 {
         return String::new();
@@ -285,6 +335,7 @@ mod tests {
             og_image: None,
             locale: "en_US".to_string(),
             author_url: None,
+            og_card: None,
         }
     }
 
@@ -303,6 +354,66 @@ mod tests {
             body: format!("Body of {title}"),
             is_md: false,
         }
+    }
+
+    // --- post list placeholders ---
+
+    fn in_section(mut page: PageInfo, section: &str) -> PageInfo {
+        page.relative_dir = PathBuf::from(section);
+        page
+    }
+
+    fn featured(mut page: PageInfo) -> PageInfo {
+        page.meta.featured = true;
+        page
+    }
+
+    #[test]
+    fn test_expand_latest_posts_default_and_paragraph_unwrapped() {
+        let pages: Vec<PageInfo> = (1..=7)
+            .rev()
+            .map(|i| make_page(&format!("Post {i}"), &format!("/p{i}/"), Some(&format!("2024-01-0{i}")), &[]))
+            .collect();
+        let out = expand_post_lists("<h1>Hi</h1>\n<p>{{latest_posts}}</p>\n", "/", &pages);
+        assert!(!out.contains("<p>") && !out.contains("{{"));
+        assert_eq!(out.matches("post-list__item").count(), 5);
+        assert!(out.find("Post 7").unwrap() < out.find("Post 6").unwrap());
+        assert!(!out.contains("Post 2"));
+    }
+
+    #[test]
+    fn test_expand_latest_posts_section_count_and_excludes_self() {
+        let pages = vec![
+            in_section(make_page("A", "/writing/a/", Some("2024-03-01"), &[]), "writing"),
+            in_section(make_page("Guide", "/lab/g/", Some("2024-02-15"), &[]), "lab"),
+            in_section(make_page("B", "/writing/b/", Some("2024-02-01"), &[]), "writing"),
+            in_section(make_page("C", "/writing/c/", Some("2024-01-01"), &[]), "writing"),
+            in_section(make_page("Undated", "/writing/u/", None, &[]), "writing"),
+        ];
+        let out = expand_post_lists("{{latest_posts:writing:2}}", "/writing/a/", &pages);
+        assert!(out.contains("/writing/b/") && out.contains("/writing/c/"));
+        assert!(!out.contains("/writing/a/") && !out.contains("/lab/g/") && !out.contains("Undated"));
+        // Argument order doesn't matter.
+        assert_eq!(out, expand_post_lists("{{latest_posts:2:writing}}", "/writing/a/", &pages));
+    }
+
+    #[test]
+    fn test_expand_featured_posts() {
+        let pages = vec![
+            featured(make_page("F1", "/f1/", Some("2024-03-01"), &[])),
+            make_page("Plain", "/plain/", Some("2024-02-01"), &[]),
+            featured(make_page("F2", "/f2/", Some("2024-01-01"), &[])),
+        ];
+        let out = expand_post_lists("<p>{{featured_posts}}</p>", "/", &pages);
+        assert!(out.contains("F1") && out.contains("F2") && !out.contains("Plain"));
+    }
+
+    #[test]
+    fn test_expand_leaves_other_placeholders_and_plain_content() {
+        let pages = vec![make_page("A", "/a/", Some("2024-01-01"), &[])];
+        assert_eq!(expand_post_lists("no placeholders", "/", &pages), "no placeholders");
+        let out = expand_post_lists("{{year}} {{latest_posts}} {{other}}", "/", &pages);
+        assert!(out.starts_with("{{year}} <ul") && out.ends_with("</ul> {{other}}"));
     }
 
     // --- breadcrumb ---

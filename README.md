@@ -100,6 +100,7 @@ draft: true
 | `language` | BCP 47 language code for the page (sets `lang` on `<html>`, defaults to `en`) |
 | `og_image` | Override the default OG image for this page |
 | `draft` | Set to `true` to exclude the page from build output |
+| `featured` | Set to `true` to include the page in `{{featured_posts}}` lists |
 
 > **Tip:** For long descriptions, edit `rssg.toml` directly rather than typing in the prompt.
 
@@ -110,6 +111,8 @@ rssg build
 ```
 
 Outputs to `dist/`. Also generates `sitemap.xml`, `robots.txt`, `404.html`, and `feed.xml`.
+
+The build fails if any page links to a site-relative URL (`href` or `src`, including absolute links on `base_url`) that doesn't exist in `dist/`, listing each broken link with the page it's on. `rssg serve` reports these but keeps serving.
 
 ### Serve locally
 
@@ -137,6 +140,13 @@ optimize_images = true
 max_image_width = 1200
 webp_quality = 80
 og_image = "/static/preview.jpg"
+
+# Generated share images (optional)
+[og_card]
+font = "templates/fonts/MyFont.ttf"
+background = "#ffffff"
+foreground = "#222222"
+accent = "#888888"
 ```
 
 | Field | Default | Description |
@@ -151,10 +161,26 @@ og_image = "/static/preview.jpg"
 | `max_image_width` | none | Resize images wider than this (pixels) before converting |
 | `webp_quality` | `80` | WebP encoding quality (0-100) |
 | `og_image` | none | Default OG image for pages without one (relative path or absolute URL) |
+| `og_card.font` | none | TrueType/OpenType font (not WOFF) for generated share images; setting it enables them |
+| `og_card.background` | `#ffffff` | Share image background colour |
+| `og_card.foreground` | `#222222` | Share image text colour |
+| `og_card.accent` | `#888888` | Share image accent rule colour |
+
+## Share images
+
+With `[og_card]` configured, every dated, non-index page that has no `og_image` and no image in its content gets a 1200×630 PNG title card (page title and author) at `/static/og/`, used for its OG, Twitter and JSON-LD image. Keep the font outside `static/` (e.g. in `templates/`) so it isn't deployed.
 
 ## Post lists
 
 Any `index.md` or `index.html` inside a section directory (e.g. `pages/writing/`) will automatically have a list of sibling pages appended to it, sorted by date descending. Pages without a date appear at the end.
+
+Any page can also embed a list with a placeholder (dated, non-index pages only; the page itself is never listed):
+
+| Placeholder | Lists |
+|---|---|
+| `{{latest_posts}}` | The 5 most recent posts across the site |
+| `{{latest_posts:writing:3}}` | The 3 most recent posts in `pages/writing/` (section and count are optional, in any order) |
+| `{{featured_posts}}` | Every page with `featured: true`, newest first (also takes a section and count) |
 
 ## RSS feed
 

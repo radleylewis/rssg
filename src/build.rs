@@ -2,8 +2,10 @@ use crate::{
     frontmatter::{PageInfo, SiteConfig, parse_front_matter},
     highlight::{convert_callouts, highlight_code_blocks, syntax_highlight_css, CODE_COPY_SCRIPT},
     images::{add_image_attrs, copy_static_optimized, rewrite_image_refs},
+    links::find_broken_links,
+    og_card::{card_filename, CardRenderer},
     render::{
-        apply_article_meta, generate_article_json_ld, generate_breadcrumb_json_ld,
+        apply_article_meta, expand_post_lists, generate_article_json_ld, generate_breadcrumb_json_ld,
         generate_pagination_nav, generate_post_list, generate_related_articles, generate_robots_txt,
         generate_rss, generate_sitemap, generate_tag_nav, person_json_ld, render_page, section_url_for_pages,
     },
@@ -61,6 +63,11 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             copy_directory(Path::new("./static"), Path::new("./dist/static"))?;
         }
+    }
+
+    let card_renderer = config.og_card.as_ref().map(CardRenderer::new).transpose()?;
+    if card_renderer.is_some() {
+        fs::create_dir_all("dist/static/og")?;
     }
 
     let ss = two_face::syntax::extra_newlines();
@@ -214,6 +221,7 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 highlight_code_blocks(&pages[i].body, &ss)
             };
+            content = expand_post_lists(&content, &pages[i].page_url, &pages);
 
             let location = pages[i].meta.location.as_deref()
                 .map(|l| format!("<span class=\"post-location\">{l}</span>"))
@@ -241,8 +249,23 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or("");
             let lang = pages[i].meta.language.as_deref().unwrap_or("en");
             let first_image = extract_first_image_src(&content);
+            // Articles with no image of their own get a generated title card.
+            let card_image = match &card_renderer {
+                Some(renderer) if pages[i].out_filename != "index.html"
+                    && pages[i].meta.date.is_some()
+                    && pages[i].meta.og_image.is_none()
+                    && first_image.is_none() =>
+                {
+                    let name = card_filename(&pages[i].page_url);
+                    renderer.write(raw_title, &config.author, Path::new(&format!("dist/static/og/{name}")))
+                        .map_err(io::Error::other)?;
+                    Some(format!("/static/og/{name}"))
+                }
+                _ => None,
+            };
             let og_image = pages[i].meta.og_image.as_deref()
                 .or(first_image)
+                .or(card_image.as_deref())
                 .or(config.og_image.as_deref())
                 .map(|p| if p.starts_with("http") { p.to_string() } else { format!("{base}{p}") })
                 .unwrap_or_default();
@@ -509,6 +532,12 @@ pub fn build_project() -> Result<(), Box<dyn std::error::Error>> {
     )?;
 
     fs::write("dist/robots.txt", generate_robots_txt(&config.base_url))?;
+
+    let broken = find_broken_links(Path::new("dist"), &config.base_url)?;
+    if !broken.is_empty() {
+        let list: String = broken.iter().map(|(page, link)| format!("\n  {page} -> {link}")).collect();
+        return Err(format!("{} broken internal link(s):{list}", broken.len()).into());
+    }
 
     Ok(())
 }

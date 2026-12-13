@@ -25,6 +25,25 @@ pub struct SiteConfig {
     pub locale: String,
     #[serde(default)]
     pub author_url: Option<String>,
+    #[serde(default)]
+    pub og_card: Option<OgCardConfig>,
+}
+
+fn default_card_background() -> String { "#ffffff".to_string() }
+fn default_card_foreground() -> String { "#222222".to_string() }
+fn default_card_accent() -> String { "#888888".to_string() }
+
+/// Generated share images for pages without an image of their own.
+#[derive(Deserialize)]
+pub struct OgCardConfig {
+    /// Path to a TrueType/OpenType font (not WOFF/WOFF2).
+    pub font: String,
+    #[serde(default = "default_card_background")]
+    pub background: String,
+    #[serde(default = "default_card_foreground")]
+    pub foreground: String,
+    #[serde(default = "default_card_accent")]
+    pub accent: String,
 }
 
 #[derive(Default, Clone)]
@@ -38,6 +57,7 @@ pub struct PageMeta {
     pub language: Option<String>,
     pub og_image: Option<String>,
     pub draft: bool,
+    pub featured: bool,
 }
 
 #[derive(Clone)]
@@ -65,6 +85,7 @@ fn parse_meta_lines(text: &str) -> PageMeta {
                 "language" => meta.language = Some(value.to_string()),
                 "og_image" => meta.og_image = Some(value.to_string()),
                 "draft" => meta.draft = value.eq_ignore_ascii_case("true"),
+                "featured" => meta.featured = value.eq_ignore_ascii_case("true"),
                 "tags" => {
                     meta.tags = value
                         .split(',')
@@ -144,6 +165,14 @@ mod tests {
         assert_eq!(meta.date, Some("2024-01-01".to_string()));
         assert_eq!(meta.last_edited, Some("2024-06-15".to_string()));
         assert_eq!(meta.location, Some("Hong Kong".to_string()));
+    }
+
+    #[test]
+    fn test_featured_flag() {
+        let (meta, _) = parse_front_matter("---\nfeatured: true\n---\n");
+        assert!(meta.featured);
+        let (meta, _) = parse_front_matter("---\ntitle: x\n---\n");
+        assert!(!meta.featured);
     }
 
     #[test]

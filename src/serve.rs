@@ -44,7 +44,10 @@ fn now_millis() -> u64 {
 
 pub fn serve(port: u16) -> Result<(), Box<dyn std::error::Error>> {
     println!("Building...");
-    build::build_project()?;
+    // Keep serving after a failed build (e.g. a broken link) so it can be fixed live.
+    if let Err(e) = build::build_project() {
+        eprintln!("Build error: {e}");
+    }
 
     let build_id = Arc::new(AtomicU64::new(now_millis()));
     let build_id_watcher = build_id.clone();
